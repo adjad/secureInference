@@ -103,7 +103,7 @@ final class APIClient: NSObject, URLSessionTaskDelegate {
     private let baseURL: URL
     private let apiKey: String
     private let localToken: String
-    private let session: URLSession
+    private var session: URLSession!
 
     init(localPort: Int, apiKey: String, localToken: String) {
         baseURL = URL(string: "http://127.0.0.1:\(localPort)")!
