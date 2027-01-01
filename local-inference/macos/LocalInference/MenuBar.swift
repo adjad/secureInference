@@ -150,9 +150,9 @@ struct WidgetView: View {
         UnevenRoundedRectangle(
             cornerRadii: RectangleCornerRadii(
                 topLeading: 0,
-                topTrailing: 0,
                 bottomLeading: 16,
-                bottomTrailing: 16
+                bottomTrailing: 16,
+                topTrailing: 0
             )
         )
     }
