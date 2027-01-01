@@ -1,0 +1,126 @@
+name: macOS build and package
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Test PQC helper
+        working-directory: local-inference/pqc
+        env:
+          GODEBUG: tlsauth=pq,tlskex=pq
+          GOTOOLCHAIN: local
+        run: go test ./... -v
+
+      - name: Build universal PQC helpers
+        working-directory: local-inference
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/helpers"
+          for arch in arm64 amd64; do
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build \
+              -buildvcs=false -trimpath -ldflags='-s -w -buildid=' \
+              -o "$RUNNER_TEMP/helpers/pqc-tunnel-$arch" ./pqc
+          done
+
+      - name: Build universal SwiftUI app
+        env:
+          DERIVED_DATA_PATH: ${{ runner.temp }}/DerivedData
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project local-inference/macos/LocalInference.xcodeproj \
+            -scheme LocalInference \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath "$DERIVED_DATA_PATH" \
+            ARCHS='arm64 x86_64' \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            BUILD_LIBRARY_FOR_DISTRIBUTION=NO
+
+      - name: Stage app and helpers
+        env:
+          APP_PATH: ${{ runner.temp }}/DerivedData/Build/Products/Release/LocalInference.app
+        run: |
+          set -euo pipefail
+          test -d "$APP_PATH"
+          mkdir -p "$APP_PATH/Contents/Resources" "$RUNNER_TEMP/artifacts"
+          cp "$RUNNER_TEMP/helpers/pqc-tunnel-arm64" "$APP_PATH/Contents/Resources/"
+          cp "$RUNNER_TEMP/helpers/pqc-tunnel-amd64" "$APP_PATH/Contents/Resources/"
+          ditto -c -k --keepParent "$APP_PATH" "$RUNNER_TEMP/artifacts/LocalInference-unsigned.zip"
+
+      - name: Sign and notarize app
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          APP_PATH: ${{ runner.temp }}/DerivedData/Build/Products/Release/LocalInference.app
+          CERT_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.APPLE_DEVELOPER_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for variable in CERT_P12_BASE64 CERT_PASSWORD IDENTITY APPLE_ID APP_SPECIFIC_PASSWORD TEAM_ID; do
+            if [[ -z "${!variable}" ]]; then
+              echo "Missing required GitHub Actions secret: $variable"
+              exit 1
+            fi
+          done
+
+          KEYCHAIN="$RUNNER_TEMP/app-signing.keychain"
+          security create-keychain -p "" "$KEYCHAIN"
+          security default-keychain -s "$KEYCHAIN"
+          security unlock-keychain -p "" "$KEYCHAIN"
+          printf '%s' "$CERT_P12_BASE64" | base64 -D -o "$RUNNER_TEMP/developer-id.p12"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "" "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          if ! security find-identity -v -p codesigning "$KEYCHAIN" | grep -F "$IDENTITY" >/dev/null; then
+            echo "The configured Developer ID identity was not found"
+            exit 1
+          fi
+
+          for helper in "$APP_PATH/Contents/Resources"/pqc-tunnel-*; do
+            codesign --force --options runtime --timestamp --sign "$IDENTITY" "$helper"
+          done
+          codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP_PATH"
+          codesign --verify --strict "$APP_PATH"
+
+          ditto -c -k --keepParent "$APP_PATH" "$RUNNER_TEMP/LocalInference-notarization.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/LocalInference-notarization.zip" \
+            --apple-id "$APPLE_ID" \
+            --password "$APP_SPECIFIC_PASSWORD" \
+            --team-id "$TEAM_ID" \
+            --wait
+          xcrun stapler staple "$APP_PATH"
+          ditto -c -k --keepParent "$APP_PATH" "$RUNNER_TEMP/artifacts/LocalInference-macos-universal.zip"
+
+      - name: Upload unsigned verification build
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-inference-macos-verification
+          path: ${{ runner.temp }}/artifacts/LocalInference-unsigned.zip
+
+      - name: Upload signed and notarized app
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-inference-macos-signed
+          path: ${{ runner.temp }}/artifacts/LocalInference-macos-universal.zip
