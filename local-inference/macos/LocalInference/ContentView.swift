@@ -31,10 +31,8 @@ private struct ConnectionView: View {
             Section("PQC connection") {
                 TextField("PQC server (hostname or IP)", text: $model.host)
                     .textContentType(.username)
-                    .autocapitalization(.none)
                     .disableAutocorrection(true)
                 TextField("Identity directory (absolute path)", text: $model.identityDirectory)
-                    .autocapitalization(.none)
                     .disableAutocorrection(true)
                 TextField("PQC TLS port", value: $model.tlsPort, format: .number)
                 TextField("Local proxy port", value: $model.localPort, format: .number)
@@ -93,13 +91,10 @@ private struct DownloadView: View {
         Form {
             Section("Approved source") {
                 TextField("HTTPS source URL", text: $model.downloadURL)
-                    .autocapitalization(.none)
                     .disableAutocorrection(true)
                 TextField("Filename (optional)", text: $model.downloadFilename)
-                    .autocapitalization(.none)
                     .disableAutocorrection(true)
                 TextField("SHA-256 (required for generic sources)", text: $model.downloadSHA256)
-                    .autocapitalization(.none)
                     .disableAutocorrection(true)
                 Toggle("I confirm this source and download", isOn: $model.downloadConfirmed)
             }

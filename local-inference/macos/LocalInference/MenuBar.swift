@@ -149,10 +149,10 @@ struct WidgetView: View {
     private var popoverShape: UnevenRoundedRectangle {
         UnevenRoundedRectangle(
             cornerRadii: RectangleCornerRadii(
-                bottomLeading: 16,
-                bottomTrailing: 16,
                 topLeading: 0,
-                topTrailing: 0
+                topTrailing: 0,
+                bottomLeading: 16,
+                bottomTrailing: 16
             )
         )
     }

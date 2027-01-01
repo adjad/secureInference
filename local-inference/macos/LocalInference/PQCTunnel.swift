@@ -162,7 +162,7 @@ final class PQCTunnel {
             self.readinessPipe?.fileHandleForReading.readabilityHandler = nil
             self.readinessPipe = nil
             self.readinessProcess = nil
-            if result.isFailure {
+            if case .failure = result {
                 self.stop()
             }
             completion?(result)
@@ -171,8 +171,11 @@ final class PQCTunnel {
 
     private func helperURL() -> URL? {
         var candidates: [URL] = []
-        let machine = ProcessInfo.processInfo.machine
-        let architectureResource = machine == "arm64" ? "pqc-tunnel-arm64" : "pqc-tunnel-amd64"
+        #if arch(arm64)
+        let architectureResource = "pqc-tunnel-arm64"
+        #else
+        let architectureResource = "pqc-tunnel-amd64"
+        #endif
         if let bundled = Bundle.main.url(forResource: architectureResource, withExtension: nil) {
             candidates.append(bundled)
         }
