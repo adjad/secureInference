@@ -36,11 +36,11 @@ jobs:
         run: go test ./... -v
 
       - name: Build universal PQC helpers
-        working-directory: local-inference
         env:
           GOTOOLCHAIN: local
         run: |
           set -euo pipefail
+          cd local-inference
           mkdir -p "$RUNNER_TEMP/helpers"
           for arch in arm64 amd64; do
             CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build \
