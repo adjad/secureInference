@@ -2,11 +2,12 @@
 
 The workflow at `.github/workflows/macos.yml` uses a GitHub-hosted macOS runner with Xcode and Go 1.27.5. It builds both PQC helper architectures and a universal SwiftUI app.
 
-- Pull-request runs compile and test the project and upload an **unsigned verification artifact**. This artifact is not intended for public distribution.
-- A maintainer can start a **manual workflow dispatch** after configuring signing. That run codesigns the helpers and app with Developer ID, notarizes the app with `notarytool`, staples the ticket, and uploads a signed universal ZIP as a GitHub Actions artifact.
+- Pull-request runs compile and test the project and upload an **ad-hoc-signed verification artifact** for local testing. This artifact is not intended for public distribution.
+- A manual workflow dispatch also defaults to **Ad Hoc** signing. It requires no Apple Developer account and uploads an ad-hoc-signed universal ZIP for **local testing only**. Downloaded or quarantined apps may still be blocked by Gatekeeper; do not disable Gatekeeper to work around this.
+- Choose **Developer ID** instead to codesign with Developer ID, notarize with `notarytool`, staple the ticket, and upload a signed universal ZIP. This path requires the secrets below.
 - The workflow does **not** automatically publish or modify a GitHub Release. A maintainer must separately approve uploading the resulting app asset.
 
-## Required secrets for signed builds
+## Required secrets for Developer ID builds
 
 Add these values under **GitHub repository → Settings → Secrets and variables → Actions → New repository secret**. Do not commit them or paste them into issues, PRs, or chat.
 

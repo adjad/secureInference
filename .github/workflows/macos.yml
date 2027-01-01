@@ -3,6 +3,15 @@ name: macOS build and package
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      signing:
+        description: Signing method for the manual build
+        required: true
+        default: ad_hoc
+        type: choice
+        options:
+          - ad_hoc
+          - developer_id
 
 jobs:
   build:
@@ -62,10 +71,22 @@ jobs:
           mkdir -p "$APP_PATH/Contents/Resources" "$RUNNER_TEMP/artifacts"
           cp "$RUNNER_TEMP/helpers/pqc-tunnel-arm64" "$APP_PATH/Contents/Resources/"
           cp "$RUNNER_TEMP/helpers/pqc-tunnel-amd64" "$APP_PATH/Contents/Resources/"
-          ditto -c -k --keepParent "$APP_PATH" "$RUNNER_TEMP/artifacts/LocalInference-unsigned.zip"
 
-      - name: Sign and notarize app
-        if: github.event_name == 'workflow_dispatch'
+      - name: Sign ad-hoc app for local testing
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.signing == 'ad_hoc') }}
+        env:
+          APP_PATH: ${{ runner.temp }}/DerivedData/Build/Products/Release/LocalInference.app
+        run: |
+          set -euo pipefail
+          for helper in "$APP_PATH/Contents/Resources"/pqc-tunnel-*; do
+            codesign --force --sign - "$helper"
+          done
+          codesign --force --sign - "$APP_PATH"
+          codesign --verify --strict "$APP_PATH"
+          ditto -c -k --keepParent "$APP_PATH" "$RUNNER_TEMP/artifacts/LocalInference-macos-ad-hoc.zip"
+
+      - name: Sign and notarize app with Developer ID
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.signing == 'developer_id' }}
         env:
           APP_PATH: ${{ runner.temp }}/DerivedData/Build/Products/Release/LocalInference.app
           CERT_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_P12 }}
@@ -111,15 +132,15 @@ jobs:
           xcrun stapler staple "$APP_PATH"
           ditto -c -k --keepParent "$APP_PATH" "$RUNNER_TEMP/artifacts/LocalInference-macos-universal.zip"
 
-      - name: Upload unsigned verification build
-        if: github.event_name == 'pull_request'
+      - name: Upload ad-hoc app for local testing
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.signing == 'ad_hoc') }}
         uses: actions/upload-artifact@v4
         with:
-          name: local-inference-macos-verification
-          path: ${{ runner.temp }}/artifacts/LocalInference-unsigned.zip
+          name: local-inference-macos-ad-hoc
+          path: ${{ runner.temp }}/artifacts/LocalInference-macos-ad-hoc.zip
 
       - name: Upload signed and notarized app
-        if: github.event_name == 'workflow_dispatch'
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.signing == 'developer_id' }}
         uses: actions/upload-artifact@v4
         with:
           name: local-inference-macos-signed
