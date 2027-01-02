@@ -7,6 +7,16 @@ The workflow at `.github/workflows/macos.yml` has two jobs. A Linux job runs the
 - Choose **Developer ID** instead to codesign with Developer ID, notarize with `notarytool`, staple the ticket, and upload a signed universal ZIP. This path requires the secrets below.
 - The workflow does **not** automatically publish or modify a GitHub Release. A maintainer must separately approve uploading the resulting app asset.
 
+## Using the ad-hoc build locally
+
+1. Download the `local-inference-macos-ad-hoc` artifact from the run's **Actions** page and unzip it. The artifact contains a nested `LocalInference-macos-ad-hoc.zip`; unzip that too.
+2. Remove the download quarantine so Gatekeeper allows the ad-hoc-signed app (do not disable Gatekeeper):
+   ```sh
+   xattr -dr com.apple.quarantine /path/to/LocalInference.app
+   ```
+   Alternatively, right-click the app and choose **Open** the first time.
+3. Launch the app. It uses the bundled `pqc-tunnel` helpers from `Contents/Resources/` (architecture-matched automatically) and needs no Developer ID certificate, notarization, or system-wide helper install. Provision a client identity directory and set the PQC server, ports, and API key as described in `../README.md`.
+
 ## Required secrets for Developer ID builds
 
 Add these values under **GitHub repository → Settings → Secrets and variables → Actions → New repository secret**. Do not commit them or paste them into issues, PRs, or chat.
