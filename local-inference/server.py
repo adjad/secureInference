@@ -619,12 +619,14 @@ class ModelCatalog:
 
         try:
             models = self.upstream.models()
-        except Exception:
+        except BaseException as error:
             with self._lock:
                 flight.failed = True
                 self._flight = None
                 flight.event.set()
-            raise UpstreamError from None
+            if isinstance(error, Exception):
+                raise UpstreamError from None
+            raise
         with self._lock:
             flight.models = models
             self._cache = models
@@ -1240,8 +1242,8 @@ class InferenceHandler(BaseHTTPRequestHandler):
                 raise RequestError(400, "Invalid download URL")
             if filename is not None and not _valid_download_filename(filename):
                 raise RequestError(400, "Invalid download filename")
-            if sha256 is not None and not _valid_sha256(sha256):
-                raise RequestError(400, "Invalid SHA-256 digest")
+            if not _valid_sha256(sha256):
+                raise RequestError(400, "A valid SHA-256 digest is required for every download")
             if not self.app_server.download_slots.acquire(blocking=False):
                 self.send_json(409, {"error": {"message": "A download is already running"}})
                 return
@@ -1368,16 +1370,16 @@ class InferenceHandler(BaseHTTPRequestHandler):
         model: str,
         started: float,
     ) -> None:
-        self._start_response(
-            200,
-            "text/event-stream; charset=utf-8",
-            extra_headers={"X-Accel-Buffering": "no"},
-        )
         total_bytes = 0
         first_byte = None
         chunks = 0
         deadline = started + MAX_STREAM_SECONDS
         try:
+            self._start_response(
+                200,
+                "text/event-stream; charset=utf-8",
+                extra_headers={"X-Accel-Buffering": "no"},
+            )
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or total_bytes >= MAX_STREAM_BYTES:

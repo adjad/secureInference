@@ -200,6 +200,10 @@ final class AppModel: ObservableObject {
         }
         let filename = downloadFilename.trimmingCharacters(in: .whitespacesAndNewlines)
         let sha256 = downloadSHA256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !sha256.isEmpty else {
+            errorMessage = "Enter the expected SHA-256 digest before downloading."
+            return
+        }
         let current = generation
         isDownloading = true
         downloadStatus = "Downloading…"

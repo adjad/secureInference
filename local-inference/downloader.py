@@ -33,6 +33,7 @@ import math
 import os
 import re
 import socket
+import ssl
 import tempfile
 import time
 import urllib.error
@@ -105,6 +106,27 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection to a validated IP, verifying the TLS name as the host.
+
+    Connecting to the IP validated by ``_check_ssrf`` (instead of letting the
+    HTTP stack resolve the hostname again) closes the DNS-rebinding window
+    between the SSRF check and the actual connection.
+    """
+
+    def __init__(self, connect_host, port, *, sni_hostname, timeout, context):
+        super().__init__(connect_host, port=port, timeout=timeout, context=context)
+        self._sni_hostname = sni_hostname
+
+    def connect(self):
+        sock = socket.create_connection(
+            (self.host, self.port), self.timeout, self.source_address
+        )
+        self.sock = self._context.wrap_socket(
+            sock, server_hostname=self._sni_hostname
+        )
 
 
 def _decode_path(path: str) -> str:
@@ -272,9 +294,9 @@ class Downloader:
     """Download explicitly approved files with fail-closed network policy.
 
     ``approved_sources`` is required and contains exact canonical HTTPS URLs.
-    Generic (non-Hugging Face) sources require ``expected_sha256`` on every
-    download.  Hugging Face sources may omit it, but a supplied digest is always
-    verified.  ``destination_dir`` is a trusted local directory; the filename
+    Every download, including Hugging Face sources, requires
+    ``expected_sha256``; the digest is always verified before installation.
+    ``destination_dir`` is a trusted local directory; the filename
     is always a single basename derived from the URL or supplied explicitly.
 
     The token is read only from ``hf_token_env`` (default ``HF_TOKEN``) when an
@@ -354,12 +376,12 @@ class Downloader:
         self.max_redirects = max_redirects
         self._environment = os.environ if environment is None else environment
         self._resolver = resolver or self._default_resolver
+        # Custom openers are test hooks; production downloads dial the IP
+        # validated by _check_ssrf so DNS cannot rebind between check and
+        # connect.
+        self._pinned = opener is None
         if opener is None:
-            # Disable ambient proxy use as well as automatic redirects.  This
-            # keeps the validated destination as the actual connection target.
-            self._opener = urllib.request.build_opener(
-                urllib.request.ProxyHandler({}), _NoRedirectHandler()
-            ).open
+            self._opener = None
         else:
             self._opener = opener
 
@@ -443,7 +465,68 @@ class Downloader:
         headers["Authorization"] = f"Bearer {token}"
         return headers
 
+    def _open_pinned(self, url: str, headers: dict[str, str], timeout: float) -> Any:
+        """Open *url* against the first address validated by _check_ssrf."""
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+        if not host:
+            raise URLPolicyError("source URL has no host")
+        port = parts.port or 443
+        try:
+            literal = ipaddress.ip_address(host)
+        except ValueError:
+            literal = None
+        if literal is not None:
+            address = str(literal)
+        else:
+            try:
+                infos = self._resolver(host, port)
+            except (OSError, TypeError, IndexError, KeyError):
+                raise URLPolicyError("approved source host could not be resolved") from None
+            if not infos:
+                raise URLPolicyError("approved source host did not resolve")
+            try:
+                address = str(infos[0][4][0]).split("%", 1)[0]
+            except (IndexError, KeyError, TypeError, ValueError):
+                raise URLPolicyError("approved source host resolved invalidly") from None
+            try:
+                if not ipaddress.ip_address(address).is_global:
+                    raise SSRFError("source host resolves to a non-public address")
+            except ValueError:
+                raise URLPolicyError("approved source host resolved invalidly") from None
+        path = parts.path or "/"
+        if parts.query:
+            path = f"{path}?{parts.query}"
+        host_header = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        connection = _PinnedHTTPSConnection(
+            address,
+            port,
+            sni_hostname=host,
+            timeout=timeout,
+            context=ssl.create_default_context(),
+        )
+        try:
+            connection.request(
+                "GET",
+                path,
+                headers={**headers, "Host": host_header, "Connection": "close"},
+            )
+            response = connection.getresponse()
+        except (socket.timeout, TimeoutError):
+            connection.close()
+            raise DownloadTimeoutError("network connection or read timed out") from None
+        except (ssl.SSLError, http.client.HTTPException, OSError, ValueError):
+            connection.close()
+            raise DownloadError("network request failed") from None
+        status = _response_status(response)
+        if status not in REDIRECT_STATUSES and status != 200:
+            _close_response(response)
+            raise DownloadHTTPError(status)
+        return response
+
     def _open(self, url: str, headers: dict[str, str], timeout: float) -> Any:
+        if self._pinned:
+            return self._open_pinned(url, headers, timeout)
         request = urllib.request.Request(url, headers=headers, method="GET")
         try:
             return self._opener(request, timeout)
@@ -469,8 +552,15 @@ class Downloader:
         _validate_filename(filename)
         try:
             root = Path(destination_dir).expanduser()
-            root.mkdir(parents=True, exist_ok=True)
+            if root.is_symlink():
+                raise DestinationError("destination directory must not be a symlink")
+            root.mkdir(parents=True, exist_ok=True, mode=0o700)
             root = root.resolve(strict=True)
+            if root.is_symlink():
+                raise DestinationError("destination directory must not be a symlink")
+            root.chmod(0o700)
+        except DestinationError:
+            raise
         except (OSError, RuntimeError, TypeError, ValueError):
             raise DestinationError("destination directory could not be prepared") from None
         if not root.is_dir():
@@ -581,8 +671,8 @@ class Downloader:
         if current_url not in self._approved_sources:
             raise ApprovalError("source URL is not in the explicit allowlist")
         hf_initial = _is_hf_repository_url(current_url)
-        if not hf_initial and expected_sha256 is None:
-            raise ApprovalError("generic sources require an explicit SHA-256 digest")
+        if expected_sha256 is None:
+            raise ApprovalError("an explicit SHA-256 digest is required for every download")
         expected = _normalize_sha256(expected_sha256)
         root, final = self._prepare_destination(destination_dir, current_url, filename)
         seen: set[str] = set()

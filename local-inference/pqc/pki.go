@@ -40,7 +40,45 @@ type identity struct {
 	serverName  string
 }
 
+// generatePKI provisions into a sibling temporary directory and renames it
+// into place only on success, so a failed run never leaves a half-provisioned
+// identity directory behind.
 func generatePKI(outDir, serverName string, days int) error {
+	if outDir == "" || serverName == "" || days < 1 || days > 3650 {
+		return errors.New("invalid provisioning settings")
+	}
+	cleanOut := filepath.Clean(outDir)
+	parent := filepath.Dir(cleanOut)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return errors.New("could not create provisioning parent directory")
+	}
+	tempDir, err := os.MkdirTemp(parent, ".pqc-generate-*")
+	if err != nil {
+		return errors.New("could not create provisioning staging directory")
+	}
+	if err := generatePKIInto(tempDir, serverName, days); err != nil {
+		_ = os.RemoveAll(tempDir)
+		return err
+	}
+	if _, err := os.Stat(cleanOut); err == nil {
+		entries, readErr := os.ReadDir(cleanOut)
+		if readErr != nil || len(entries) != 0 {
+			_ = os.RemoveAll(tempDir)
+			return errors.New("provisioning directory must be empty")
+		}
+		if err := os.Remove(cleanOut); err != nil {
+			_ = os.RemoveAll(tempDir)
+			return errors.New("could not replace empty provisioning directory")
+		}
+	}
+	if err := os.Rename(tempDir, cleanOut); err != nil {
+		_ = os.RemoveAll(tempDir)
+		return errors.New("could not install provisioning directory")
+	}
+	return nil
+}
+
+func generatePKIInto(outDir, serverName string, days int) error {
 	if outDir == "" || serverName == "" || days < 1 || days > 3650 {
 		return errors.New("invalid provisioning settings")
 	}
@@ -266,9 +304,22 @@ func writeNewFile(path string, data []byte, mode os.FileMode) error {
 	if err != nil {
 		return errors.New("refusing to overwrite or create a provisioning file")
 	}
-	if _, err := file.Write(data); err != nil {
+	written := 0
+	for written < len(data) {
+		n, writeErr := file.Write(data[written:])
+		if writeErr != nil {
+			_ = file.Close()
+			return errors.New("could not write provisioning file")
+		}
+		if n == 0 {
+			_ = file.Close()
+			return errors.New("could not write provisioning file")
+		}
+		written += n
+	}
+	if err := file.Sync(); err != nil {
 		_ = file.Close()
-		return errors.New("could not write provisioning file")
+		return errors.New("could not flush provisioning file")
 	}
 	if err := file.Close(); err != nil {
 		return errors.New("could not close provisioning file")
@@ -284,6 +335,10 @@ func loadIdentity(dir, role string) (*identity, error) {
 	if role == "server" {
 		certName, keyName, caName, pinName = "server.crt", "server.key", "client-ca.crt", "client.pin"
 	}
+	keyInfo, err := os.Stat(filepath.Join(dir, keyName))
+	if err != nil || keyInfo.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("invalid %s PQC private key permissions", role)
+	}
 	certificate, err := tls.LoadX509KeyPair(filepath.Join(dir, certName), filepath.Join(dir, keyName))
 	if err != nil || len(certificate.Certificate) == 0 {
 		return nil, fmt.Errorf("could not load %s PQC identity", role)
@@ -297,6 +352,9 @@ func loadIdentity(dir, role string) (*identity, error) {
 	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
 	if err != nil {
 		return nil, fmt.Errorf("could not parse %s PQC leaf", role)
+	}
+	if !leaf.NotAfter.After(time.Now()) || !leaf.NotBefore.Before(time.Now().Add(5*time.Minute)) {
+		return nil, fmt.Errorf("expired %s PQC leaf certificate", role)
 	}
 	certificate.Leaf = leaf
 	certificate.SupportedSignatureAlgorithms = []tls.SignatureScheme{tls.MLDSA87}

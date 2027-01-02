@@ -94,7 +94,7 @@ private struct DownloadView: View {
                     .disableAutocorrection(true)
                 TextField("Filename (optional)", text: $model.downloadFilename)
                     .disableAutocorrection(true)
-                TextField("SHA-256 (required for generic sources)", text: $model.downloadSHA256)
+                TextField("SHA-256 (required)", text: $model.downloadSHA256)
                     .disableAutocorrection(true)
                 Toggle("I confirm this source and download", isOn: $model.downloadConfirmed)
             }
@@ -102,7 +102,8 @@ private struct DownloadView: View {
                 Button("Download") {
                     model.downloadModel()
                 }
-                .disabled(model.isDownloading || model.isRegistering || !model.downloadConfirmed)
+                .disabled(model.isDownloading || model.isRegistering || !model.downloadConfirmed
+                    || model.downloadSHA256.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if model.isDownloading {
                     ProgressView()
                 }
@@ -134,7 +135,7 @@ private struct DownloadView: View {
                 }
             }
             Section {
-                Text("Downloads require an approved server-side source. Generic sources require SHA-256. Registration never activates a model automatically; an operator must review and apply the llama-swap configuration.")
+                Text("Downloads require an approved server-side source and a SHA-256 digest for every download. Registration never activates a model automatically; an operator must review and apply the llama-swap configuration.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

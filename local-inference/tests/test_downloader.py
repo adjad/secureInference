@@ -279,7 +279,9 @@ class DownloaderRegressionTests(unittest.TestCase):
             [HF_URL], environment={HF_TOKEN_ENV: FAKE_HF_TOKEN}
         )
 
-        installed = client.download(HF_URL, self.destination)
+        installed = client.download(
+            HF_URL, self.destination, expected_sha256=self.digest()
+        )
 
         self.assertEqual(installed.read_bytes(), PAYLOAD)
         self.assertEqual(len(hf_server.requests), 1)
@@ -298,7 +300,9 @@ class DownloaderRegressionTests(unittest.TestCase):
         )
         client = self.make_downloader([HF_URL], environment={})
 
-        installed = client.download(HF_URL, self.destination)
+        installed = client.download(
+            HF_URL, self.destination, expected_sha256=self.digest()
+        )
 
         self.assertEqual(installed.read_bytes(), PAYLOAD)
         self.assertIsNone(hf_server.requests[0]["authorization"])
@@ -322,7 +326,9 @@ class DownloaderRegressionTests(unittest.TestCase):
         )
 
         with self.assertRaises(downloader.ApprovalError):
-            client.download(HF_URL, self.destination)
+            client.download(
+                HF_URL, self.destination, expected_sha256=self.digest()
+            )
 
         self.assertEqual(len(hf_server.requests), 1)
         self.assertEqual(evil_server.requests, [])

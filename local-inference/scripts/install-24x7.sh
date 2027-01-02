@@ -22,6 +22,10 @@ if [[ -f "$DATA_DIR/server.py" && ! -f "$STAMP_FILE" ]] && ! cmp -s "$PROJECT_DI
     echo "Refusing to overwrite an existing unmanaged server.py." >&2
     exit 1
 fi
+if [[ -f "$DATA_DIR/downloader.py" && ! -f "$STAMP_FILE" ]] && ! cmp -s "$PROJECT_DIR/downloader.py" "$DATA_DIR/downloader.py"; then
+    echo "Refusing to overwrite an existing unmanaged downloader.py." >&2
+    exit 1
+fi
 if [[ -f "$DATA_DIR/run.sh" ]] && ! grep -q '^# Managed by local-inference installer' "$DATA_DIR/run.sh"; then
     echo "Refusing to overwrite an existing unmanaged run.sh." >&2
     exit 1
@@ -36,6 +40,7 @@ if [[ ! -s "$CONFIG_DIR/client-key" ]]; then
 fi
 chmod 600 "$CONFIG_DIR/client-key"
 install -m 755 "$PROJECT_DIR/server.py" "$DATA_DIR/server.py"
+install -m 755 "$PROJECT_DIR/downloader.py" "$DATA_DIR/downloader.py"
 (
     umask 077
     : > "$STAMP_FILE"
@@ -61,7 +66,7 @@ if len(assignments) != 1:
     raise SystemExit("Could not identify one reusable llama-swap credential assignment")
 pattern = re.compile(
     r'^(?:export\s+)?LLM_API_KEY=(?P<outer>["\']?)\$\(\s*cat\s+(?:--\s+)?'
-    r'(?P<inner>["\']?)(?P<path>(?:\$HOME|\$\{HOME\})/[A-Za-z0-9_./-]+|/[A-Za-z0-9_./-]+)'
+    r'(?P<inner>["\']?)(?P<path>(?:\$HOME|\$\{HOME\}|~)/[A-Za-z0-9_./-]+|/[A-Za-z0-9_./-]+)'
     r'(?P=inner)\s*\)(?P=outer)$'
 )
 match = pattern.fullmatch(assignments[0])
@@ -73,6 +78,8 @@ if raw_path.startswith("${HOME}/"):
     candidate = home / raw_path[len("${HOME}/"):]
 elif raw_path.startswith("$HOME/"):
     candidate = home / raw_path[len("$HOME/"):]
+elif raw_path.startswith("~/"):
+    candidate = home / raw_path[len("~/"):]
 else:
     candidate = Path(raw_path)
 try:
@@ -83,7 +90,7 @@ try:
     resolved = candidate.resolve(strict=True)
     if resolved == home or home not in resolved.parents or not resolved.is_file():
         raise ValueError
-    if resolved.stat().st_size == 0 or resolved.stat().st_mode & 0o022:
+    if resolved.stat().st_size == 0 or resolved.stat().st_mode & 0o077:
         raise ValueError
 except (OSError, RuntimeError, ValueError):
     raise SystemExit("Refusing an unsafe credential file path") from None
