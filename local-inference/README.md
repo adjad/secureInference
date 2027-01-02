@@ -120,6 +120,8 @@ systemctl --user disable --now local-inference-pqc.service
 
 ## Build and use the Mac app
 
+End users should follow the plain-language [USER_GUIDE.md](USER_GUIDE.md) instead of this section.
+
 1. Build the PQC helper for the Mac and provision the client identity directory as described above.
 2. Open `macos/LocalInference.xcodeproj` in Xcode 15 or later, select `LocalInference` and **My Mac**, then run it. The deployment target is macOS 13; PQC is handled by the Go helper rather than Apple's TLS stack. Release builds are universal (`arm64` + `x86_64`). A local Xcode build does not stage the helper automatically: build both helper architectures (for example with `scripts/build-pqc-helper.sh` using `darwin arm64` and `darwin amd64`) and copy them into `LocalInference.app/Contents/Resources/` as `pqc-tunnel-arm64` and `pqc-tunnel-amd64` before running. If you have no Apple Developer account, select **Sign to Run Locally** in the target's Signing settings.
 3. In the app, enter:
