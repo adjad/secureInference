@@ -1,8 +1,8 @@
 # macOS CI build
 
-The workflow at `.github/workflows/macos.yml` uses a GitHub-hosted macOS runner with Xcode and Go 1.27.5. It builds both PQC helper architectures and a universal SwiftUI app.
+The workflow at `.github/workflows/macos.yml` has two jobs. A Linux job runs the Python test suite, shell syntax checks, `go vet`, and `go test -race` for the PQC helper. The macOS job uses a GitHub-hosted `macos-15` runner (the Xcode version is logged in the run) with Go 1.27.5, builds both PQC helper architectures and a universal SwiftUI app, verifies the staged bundle's architectures, and signs it ad hoc.
 
-- Pull-request runs compile and test the project and upload an **ad-hoc-signed verification artifact** for local testing. This artifact is not intended for public distribution.
+- Pull-request runs compile the Swift app and test the Go helper, then upload an **ad-hoc-signed verification artifact** for local testing. This artifact is not intended for public distribution.
 - A manual workflow dispatch also defaults to **Ad Hoc** signing. It requires no Apple Developer account and uploads an ad-hoc-signed universal ZIP for **local testing only**. Downloaded or quarantined apps may still be blocked by Gatekeeper; do not disable Gatekeeper to work around this.
 - Choose **Developer ID** instead to codesign with Developer ID, notarize with `notarytool`, staple the ticket, and upload a signed universal ZIP. This path requires the secrets below.
 - The workflow does **not** automatically publish or modify a GitHub Release. A maintainer must separately approve uploading the resulting app asset.
@@ -20,4 +20,4 @@ Add these values under **GitHub repository → Settings → Secrets and variable
 | `APPLE_APP_SPECIFIC_PASSWORD` | App-specific password for notarization |
 | `APPLE_TEAM_ID` | Apple Developer team identifier |
 
-If any value is missing, the signed-build step stops with an error instead of producing an unsigned app for distribution. macOS compilation and signing must still be verified on the runner before the resulting app is offered as an out-of-the-box download.
+If any value is missing, the signed-build step stops with an error instead of producing an unsigned app for distribution. The Developer ID path is only available on `main` and requires a successful notarization verdict of `Accepted` plus staple validation before upload. Only the ad-hoc path has been evidenced in CI; do not offer a Developer ID build as out-of-the-box until that path has run successfully with real secrets.

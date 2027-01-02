@@ -44,9 +44,12 @@ enum KeychainStore {
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let status = SecItemAdd(item as CFDictionary, nil)
         if status == errSecDuplicateItem {
-            let update: [String: Any] = [kSecValueData as String: data]
-            let updateStatus = SecItemUpdate(query() as CFDictionary, update as CFDictionary)
-            guard updateStatus == errSecSuccess else {
+            // Delete-then-add so accessibility and synchronizable settings
+            // are reset rather than inherited from a pre-existing item.
+            guard SecItemDelete(query() as CFDictionary) == errSecSuccess else {
+                throw KeychainError.saveFailed
+            }
+            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
                 throw KeychainError.saveFailed
             }
         } else {

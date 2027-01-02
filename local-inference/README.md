@@ -55,7 +55,7 @@ Install an official Go 1.27.5 or newer toolchain, then run:
 GO=/path/to/go1.27.5 bash scripts/build-pqc-helper.sh /desired/path/pqc-tunnel
 ```
 
-The build uses `CGO_ENABLED=0`, disables VCS stamping, and strips build IDs. The helper can be placed in the app bundle, `/usr/local/bin`, or `/opt/homebrew/bin`. The Swift launcher searches only those trusted locations; executables in the identity directory are never run.
+The build uses `CGO_ENABLED=0`, disables VCS stamping, and strips build IDs. The app bundle is the preferred helper location and is used exclusively when present. System-wide fallbacks (`/usr/local/bin`, `/opt/homebrew/bin`) are only consulted for local development when `LOCAL_INFERENCE_ALLOW_SYSTEM_HELPER=1` is set; executables in the identity directory are never run.
 
 ## Provision PQC identities
 
@@ -121,7 +121,7 @@ systemctl --user disable --now local-inference-pqc.service
 ## Build and use the Mac app
 
 1. Build the PQC helper for the Mac and provision the client identity directory as described above.
-2. Open `macos/LocalInference.xcodeproj` in Xcode 15 or later, select `LocalInference` and **My Mac**, then run it. The deployment target is macOS 13; PQC is handled by the Go helper rather than Apple's TLS stack.
+2. Open `macos/LocalInference.xcodeproj` in Xcode 15 or later, select `LocalInference` and **My Mac**, then run it. The deployment target is macOS 13; PQC is handled by the Go helper rather than Apple's TLS stack. Release builds are universal (`arm64` + `x86_64`). A local Xcode build does not stage the helper automatically: build both helper architectures (for example with `scripts/build-pqc-helper.sh` using `darwin arm64` and `darwin amd64`) and copy them into `LocalInference.app/Contents/Resources/` as `pqc-tunnel-arm64` and `pqc-tunnel-amd64` before running. If you have no Apple Developer account, select **Sign to Run Locally** in the target's Signing settings.
 3. In the app, enter:
    - The PQC server hostname or IP, matching the server certificate.
    - The absolute client identity directory, including the client certificate/key, CA certificate, and pin. Install `pqc-tunnel` separately in the app bundle, `/usr/local/bin`, or `/opt/homebrew/bin`.
@@ -129,11 +129,11 @@ systemctl --user disable --now local-inference-pqc.service
    - The separate API key from `~/.config/local-inference/client-key`, retrieved through your existing secure channel.
 4. Choose **Connect**. The app loads models and streams responses. **Save key in Keychain** is optional for the API key; without it, that key remains only in memory.
 
-The app does not persist prompts, responses, download URLs, or hashes. **Disconnect** stops the helper, stops metrics refresh, and clears in-memory state. The menu-bar icon opens the compact metrics popover. No SSH configuration is required.
+The app does not persist prompts, responses, download URLs, or hashes. **Disconnect** stops the helper, stops metrics refresh, and clears in-memory state; a key previously saved in Keychain is reloaded on the next appearance by design. The menu-bar icon opens the compact metrics popover. No SSH configuration is required.
 
 ## Approved downloads and registration
 
-Configure `LOCAL_INFERENCE_DOWNLOAD_SOURCES` as a JSON array of exact HTTPS source URLs. Hugging Face approvals must use `/resolve/` repository URLs. Generic sources also require a 64-character SHA-256 digest on every download. The Hugging Face token is read only from the server-side environment variable named by `LOCAL_INFERENCE_HF_TOKEN_ENV` (default `HF_TOKEN`); it is never sent to the Mac, included in URLs, or logged. CDN redirects do not receive that token.
+Configure `LOCAL_INFERENCE_DOWNLOAD_SOURCES` as a JSON array of exact HTTPS source URLs. Hugging Face approvals must use `/resolve/` repository URLs. Every download, including Hugging Face sources, requires a 64-character SHA-256 digest that is verified before installation. The Hugging Face token is read only from the server-side environment variable named by `LOCAL_INFERENCE_HF_TOKEN_ENV` (default `HF_TOKEN`); it is never sent to the Mac, included in URLs, or logged. CDN redirects do not receive that token.
 
 The Mac **Downloads** screen calls:
 
@@ -173,14 +173,12 @@ Run the test suites from this directory:
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 (cd pqc && GODEBUG=tlsauth=pq,tlskex=pq GOTOOLCHAIN=local /path/to/go1.27.5 go test ./... -v)
-bash -n scripts/build-pqc-helper.sh scripts/install-pqc.sh
+bash -n scripts/build-pqc-helper.sh scripts/install-pqc.sh scripts/install-24x7.sh packaging/run-pqc-server.sh
 ```
 
-The 29 Python tests cover authentication, upstream credentials, immediate SSE delivery, slow-header/body/connection resource controls, catalog single-flight/rate limits, strict JSON and ports, approved downloads, confirmed pending registration, metrics, downloader SSRF/redirect/hash/traversal policy, and isolated installer injection rejection. The five Go tests cover provisioning permissions, key preservation, mutual PQC handshakes, pin/classical-algorithm rejection, listener policy, local readiness tokens, body limits, encoded paths, proxy routes, and streaming. Shell syntax checks and `go vet` pass. Swift files receive static structure/reference scans only; they are not compiled on Linux.
+The 30 Python tests cover authentication, upstream credentials, immediate SSE delivery, slow-header/body/connection resource controls, catalog single-flight/rate limits, strict JSON and ports, approved downloads, confirmed pending registration, metrics, downloader SSRF/redirect/hash/traversal policy, and isolated installer injection rejection. The eight Go tests cover provisioning permissions, key preservation, mutual PQC handshakes, pin/classical-algorithm rejection, listener policy, local readiness tokens, body limits, encoded paths, proxy routes (including metrics and admin routes), and streaming. Shell syntax checks and `go vet` pass. GitHub Actions runs the Python and Go suites (including `go test -race`) on Linux and compiles the SwiftUI app on a macOS runner; Swift runtime behavior still needs exercise on a Mac.
 
 On this computer, real inference was verified through the mutual-PQC channel and through the persistent Tailscale listener. Health and model-catalog requests succeeded, the negotiated group was `MLKEM1024`, the peer identity was `ML-DSA-87`, and the final authenticated stream returned HTTP 200 with a completed SSE stream. Model responses and credentials were not printed.
-
-The SwiftUI project could not be compiled in this Linux environment because Swift/Xcode are unavailable. It and the Mac helper must be built and exercised on the Mac.
 
 ## Listener and key-management notes
 

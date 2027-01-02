@@ -40,7 +40,7 @@ final class PQCTunnel {
         localPort: Int,
         onReady: @escaping (Result<String, TunnelError>) -> Void
     ) throws {
-        stop()
+        stop(waiting: true)
         guard validHost(host), validIdentityDirectory(identityDirectory),
               (1...65535).contains(tlsPort), (1...65535).contains(localPort) else {
             throw TunnelError.invalidSettings
@@ -63,10 +63,11 @@ final class PQCTunnel {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
-        var environment = ProcessInfo.processInfo.environment
-        environment["GODEBUG"] = "tlsauth=pq,tlskex=pq"
-        environment["PQC_READY_PIPE"] = "1"
-        process.environment = environment
+        process.environment = [
+            "PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin",
+            "GODEBUG": "tlsauth=pq,tlskex=pq",
+            "PQC_READY_PIPE": "1",
+        ]
 
         self.process = process
         self.readinessProcess = process
@@ -133,7 +134,7 @@ final class PQCTunnel {
         }
     }
 
-    func stop() {
+    func stop(waiting: Bool = false) {
         readinessWork?.cancel()
         readinessWork = nil
         readinessCompletion = nil
@@ -144,6 +145,14 @@ final class PQCTunnel {
         if let process = process, process.isRunning {
             process.terminationHandler = nil
             process.terminate()
+            if waiting {
+                // The Go helper shuts down gracefully; wait so a replacement
+                // does not race the old listener for the same local port.
+                let deadline = Date().addingTimeInterval(3)
+                while process.isRunning && Date() < deadline {
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+            }
         }
         process = nil
     }
@@ -170,15 +179,21 @@ final class PQCTunnel {
     }
 
     private func helperURL() -> URL? {
-        var candidates: [URL] = []
         #if arch(arm64)
         let architectureResource = "pqc-tunnel-arm64"
         #else
         let architectureResource = "pqc-tunnel-amd64"
         #endif
-        if let bundled = Bundle.main.url(forResource: architectureResource, withExtension: nil) {
-            candidates.append(bundled)
+        // Prefer the bundled, signed helper exclusively. System-wide
+        // fallbacks are only for local development when explicitly enabled.
+        if let bundled = Bundle.main.url(forResource: architectureResource, withExtension: nil),
+           FileManager.default.isExecutableFile(atPath: bundled.path) {
+            return bundled
         }
+        guard ProcessInfo.processInfo.environment["LOCAL_INFERENCE_ALLOW_SYSTEM_HELPER"] == "1" else {
+            return nil
+        }
+        var candidates: [URL] = []
         if let bundled = Bundle.main.url(forResource: "pqc-tunnel", withExtension: nil) {
             candidates.append(bundled)
         }
