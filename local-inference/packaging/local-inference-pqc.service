@@ -1,0 +1,23 @@
+# Managed by local-inference PQC installer; do not edit manually.
+[Unit]
+Description=Mutual PQC TLS inference gateway
+After=local-inference.service llm-hub.service
+Requires=local-inference.service
+PartOf=local-inference.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/local-inference/run-pqc-server.sh
+Restart=always
+RestartSec=5
+TimeoutStopSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+Environment=GODEBUG=tlsauth=pq,tlskex=pq
+
+[Install]
+WantedBy=default.target

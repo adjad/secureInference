@@ -1,0 +1,222 @@
+name: macOS build and package
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      signing:
+        description: Signing method for the manual build
+        required: true
+        default: ad_hoc
+        type: choice
+        options:
+          - ad_hoc
+          - developer_id
+
+jobs:
+  test:
+    name: Python and Go tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Run Python tests
+        working-directory: local-inference
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+
+      - name: Check shell scripts
+        run: |
+          bash -n local-inference/scripts/build-pqc-helper.sh \
+            local-inference/scripts/install-pqc.sh \
+            local-inference/scripts/install-24x7.sh \
+            local-inference/packaging/run-pqc-server.sh \
+            local-inference/macos/setup-client.sh
+
+      - name: Vet and race-test PQC helper
+        working-directory: local-inference/pqc
+        env:
+          GODEBUG: tlsauth=pq,tlskex=pq
+          GOTOOLCHAIN: local
+        run: |
+          go vet ./...
+          go test ./... -race -count=1 -v
+
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    concurrency:
+      group: macos-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Test PQC helper
+        working-directory: local-inference/pqc
+        env:
+          GODEBUG: tlsauth=pq,tlskex=pq
+          GOTOOLCHAIN: local
+        run: go test ./... -v
+
+      - name: Build universal PQC helpers
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          cd local-inference/pqc
+          mkdir -p "$RUNNER_TEMP/helpers"
+          for arch in arm64 amd64; do
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build \
+              -buildvcs=false -trimpath -ldflags='-s -w -buildid=' \
+              -o "$RUNNER_TEMP/helpers/pqc-tunnel-$arch" .
+          done
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build universal SwiftUI app
+        env:
+          DERIVED_DATA_PATH: ${{ runner.temp }}/DerivedData
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project local-inference/macos/LocalInference.xcodeproj \
+            -scheme LocalInference \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath "$DERIVED_DATA_PATH" \
+            ARCHS='arm64 x86_64' \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            BUILD_LIBRARY_FOR_DISTRIBUTION=NO
+
+      - name: Stage app and helpers
+        env:
+          APP_PATH: ${{ runner.temp }}/DerivedData/Build/Products/Release/LocalInference.app
+        run: |
+          set -euo pipefail
+          test -d "$APP_PATH"
+          mkdir -p "$APP_PATH/Contents/Resources" "$RUNNER_TEMP/artifacts"
+          cp "$RUNNER_TEMP/helpers/pqc-tunnel-arm64" "$APP_PATH/Contents/Resources/"
+          cp "$RUNNER_TEMP/helpers/pqc-tunnel-amd64" "$APP_PATH/Contents/Resources/"
+
+      - name: Verify staged bundle
+        env:
+          APP_PATH: ${{ runner.temp }}/DerivedData/Build/Products/Release/LocalInference.app
+        run: |
+          set -euo pipefail
+          lipo -info "$APP_PATH/Contents/MacOS/LocalInference" | grep -q 'arm64'
+          lipo -info "$APP_PATH/Contents/MacOS/LocalInference" | grep -q 'x86_64'
+          test -x "$APP_PATH/Contents/Resources/pqc-tunnel-arm64"
+          test -x "$APP_PATH/Contents/Resources/pqc-tunnel-amd64"
+          lipo -info "$APP_PATH/Contents/Resources/pqc-tunnel-arm64" | grep -q 'arm64'
+          ! lipo -info "$APP_PATH/Contents/Resources/pqc-tunnel-arm64" | grep -q 'x86_64'
+          lipo -info "$APP_PATH/Contents/Resources/pqc-tunnel-amd64" | grep -q 'x86_64'
+          ! lipo -info "$APP_PATH/Contents/Resources/pqc-tunnel-amd64" | grep -q 'arm64'
+          plutil -lint "$APP_PATH/Contents/Info.plist"
+
+      - name: Sign ad-hoc app for local testing
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.signing == 'ad_hoc') }}
+        env:
+          APP_PATH: ${{ runner.temp }}/DerivedData/Build/Products/Release/LocalInference.app
+        run: |
+          set -euo pipefail
+          for helper in "$APP_PATH/Contents/Resources"/pqc-tunnel-*; do
+            codesign --force --sign - "$helper"
+          done
+          codesign --force --sign - "$APP_PATH"
+          codesign --verify --strict "$APP_PATH"
+          ditto -c -k --keepParent "$APP_PATH" "$RUNNER_TEMP/artifacts/LocalInference-macos-ad-hoc.zip"
+
+      - name: Sign and notarize app with Developer ID
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.signing == 'developer_id' && github.ref == 'refs/heads/main' }}
+        env:
+          APP_PATH: ${{ runner.temp }}/DerivedData/Build/Products/Release/LocalInference.app
+          CERT_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.APPLE_DEVELOPER_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for variable in CERT_P12_BASE64 CERT_PASSWORD IDENTITY APPLE_ID APP_SPECIFIC_PASSWORD TEAM_ID; do
+            if [[ -z "${!variable}" ]]; then
+              echo "Missing required GitHub Actions secret: $variable"
+              exit 1
+            fi
+          done
+
+          KEYCHAIN="$RUNNER_TEMP/app-signing.keychain"
+          cleanup_signing() {
+            rm -f "$RUNNER_TEMP/developer-id.p12"
+            security delete-keychain "$KEYCHAIN" 2>/dev/null || true
+          }
+          trap cleanup_signing EXIT
+          security create-keychain -p "" "$KEYCHAIN"
+          security default-keychain -s "$KEYCHAIN"
+          security unlock-keychain -p "" "$KEYCHAIN"
+          printf '%s' "$CERT_P12_BASE64" | base64 -D -o "$RUNNER_TEMP/developer-id.p12"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "" "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          if ! security find-identity -v -p codesigning "$KEYCHAIN" | grep -F "$IDENTITY" >/dev/null; then
+            echo "The configured Developer ID identity was not found"
+            exit 1
+          fi
+
+          for helper in "$APP_PATH/Contents/Resources"/pqc-tunnel-*; do
+            codesign --force --options runtime --timestamp --sign "$IDENTITY" "$helper"
+          done
+          codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP_PATH"
+          codesign --verify --strict "$APP_PATH"
+
+          ditto -c -k --keepParent "$APP_PATH" "$RUNNER_TEMP/LocalInference-notarization.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/LocalInference-notarization.zip" \
+            --apple-id "$APPLE_ID" \
+            --password "$APP_SPECIFIC_PASSWORD" \
+            --team-id "$TEAM_ID" \
+            --wait \
+            --output-format json > "$RUNNER_TEMP/notary.json"
+          python3 -c 'import json, sys; data = json.load(open(sys.argv[1])); sys.exit(0 if data.get("status") == "Accepted" else 1)' "$RUNNER_TEMP/notary.json"
+          xcrun stapler staple "$APP_PATH"
+          xcrun stapler validate "$APP_PATH"
+          codesign --verify --strict "$APP_PATH"
+          spctl --assess --type execute "$APP_PATH"
+          ditto -c -k --keepParent "$APP_PATH" "$RUNNER_TEMP/artifacts/LocalInference-macos-universal.zip"
+
+      - name: Upload ad-hoc app for local testing
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.signing == 'ad_hoc') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: local-inference-macos-ad-hoc
+          path: ${{ runner.temp }}/artifacts/LocalInference-macos-ad-hoc.zip
+          if-no-files-found: error
+
+      - name: Upload signed and notarized app
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.signing == 'developer_id' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: local-inference-macos-signed
+          path: ${{ runner.temp }}/artifacts/LocalInference-macos-universal.zip
+          if-no-files-found: error
