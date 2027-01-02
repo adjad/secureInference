@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ContentView: View {
@@ -32,8 +33,20 @@ private struct ConnectionView: View {
                 TextField("PQC server (hostname or IP)", text: $model.host)
                     .textContentType(.username)
                     .disableAutocorrection(true)
-                TextField("Identity directory (absolute path)", text: $model.identityDirectory)
-                    .disableAutocorrection(true)
+                HStack {
+                    TextField("Identity directory (absolute path)", text: $model.identityDirectory)
+                        .disableAutocorrection(true)
+                    Button("Choose…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseFiles = false
+                        panel.canChooseDirectories = true
+                        panel.allowsMultipleSelection = false
+                        panel.prompt = "Select identity directory"
+                        if panel.runModal() == .OK, let url = panel.url {
+                            model.identityDirectory = url.path
+                        }
+                    }
+                }
                 TextField("PQC TLS port", value: $model.tlsPort, format: .number)
                 TextField("Local proxy port", value: $model.localPort, format: .number)
                 SecureField("Client API key", text: $model.apiKey)

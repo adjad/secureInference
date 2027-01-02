@@ -21,7 +21,9 @@ Ask whoever set up the home computer for these three things:
 1. **The app** — a file called `LocalInference.app` (or a download link for it).
 2. **Your identity folder** — a folder containing your private connection
    certificates. It has a name like `pqc-client`. Keep it private: do not
-   share it with anyone.
+   share it with anyone. If it arrives as a zip file, a helper can install
+   it safely with `macos/setup-client.sh` from this project (it checks the
+   contents and sets the right privacy permissions for you).
 3. **Your key** — a long code used to prove it is you. Treat it like a
    password: do not share it.
 
@@ -53,9 +55,10 @@ xattr -dr com.apple.quarantine /path/to/LocalInference.app
 2. Fill in the fields:
    - **PQC server** — the home computer's Tailscale address (for example,
      `100.70.136.82`).
-   - **Identity directory** — the full path to your identity folder, for
-     example `/Users/yourname/pqc-client`. Click in the box and type the
-     whole path starting with `/`.
+   - **Identity directory** — click **Choose…** and pick your identity
+     folder. You do not need to type the path. (Typing it still works if
+     you prefer: it must start with `/`, for example
+     `/Users/yourname/pqc-client`.)
    - **PQC TLS port** and **Local proxy port** — leave these alone unless
      someone told you to change them. The defaults are `8766` and `18766`.
    - **Client API key** — paste your key exactly as given.

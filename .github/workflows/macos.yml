@@ -39,7 +39,8 @@ jobs:
           bash -n local-inference/scripts/build-pqc-helper.sh \
             local-inference/scripts/install-pqc.sh \
             local-inference/scripts/install-24x7.sh \
-            local-inference/packaging/run-pqc-server.sh
+            local-inference/packaging/run-pqc-server.sh \
+            local-inference/macos/setup-client.sh
 
       - name: Vet and race-test PQC helper
         working-directory: local-inference/pqc
