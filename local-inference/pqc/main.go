@@ -12,14 +12,32 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 )
+
+// requirePQDebug refuses to run without the PQC-only Go debug settings, so
+// a manual invocation cannot silently fall back to classical algorithms.
+func requirePQDebug() error {
+	seen := make(map[string]bool)
+	for _, part := range strings.Split(os.Getenv("GODEBUG"), ",") {
+		seen[strings.TrimSpace(part)] = true
+	}
+	if !seen["tlsauth=pq"] || !seen["tlskex=pq"] {
+		return errors.New("GODEBUG must include tlsauth=pq and tlskex=pq")
+	}
+	return nil
+}
 
 func main() {
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
+	}
+	if err := requirePQDebug(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 	var err error
 	switch os.Args[1] {
@@ -188,7 +206,8 @@ func verifyRemote(remoteAddress, identityDir, serverNameOverride string) error {
 	config.VerifyConnection = func(state tls.ConnectionState) error {
 		return verifyConnection(state, id.pin)
 	}
-	connection, err := tls.Dial("tcp", remoteAddressWithPort(remote), config)
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	connection, err := tls.DialWithDialer(dialer, "tcp", remoteAddressWithPort(remote), config)
 	if err != nil {
 		return errors.New("PQC handshake failed")
 	}

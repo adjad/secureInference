@@ -234,6 +234,90 @@ func TestProxyRoutesAndStreaming(t *testing.T) {
 	}
 }
 
+func TestProxyMetricsAndAdminRoutes(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Header.Get(localTokenHeader) != "" {
+			t.Error("local token was forwarded upstream")
+		}
+		switch request.URL.Path {
+		case "/api/metrics":
+			_, _ = writer.Write([]byte(`{"cpuPercent":1}`))
+		case "/api/admin/downloads", "/api/admin/register":
+			_, _ = writer.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer upstream.Close()
+	target, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httptest.NewServer(newProxyHandlerWithToken(target, upstreamTransport(), "test-token"))
+	defer proxy.Close()
+
+	do := func(method, path string) int {
+		req, err := http.NewRequest(method, proxy.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(localTokenHeader, "test-token")
+		resp, err := proxy.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
+	if status := do(http.MethodGet, "/api/metrics"); status != http.StatusOK {
+		t.Fatalf("metrics proxy returned %d", status)
+	}
+	if status := do(http.MethodPost, "/api/admin/downloads"); status != http.StatusOK {
+		t.Fatalf("downloads proxy returned %d", status)
+	}
+	if status := do(http.MethodPost, "/api/admin/register"); status != http.StatusOK {
+		t.Fatalf("register proxy returned %d", status)
+	}
+	if status := do(http.MethodPost, "/api/metrics"); status != http.StatusMethodNotAllowed {
+		t.Fatalf("wrong metrics method returned %d", status)
+	}
+	if status := do(http.MethodGet, "/api/admin/downloads"); status != http.StatusMethodNotAllowed {
+		t.Fatalf("wrong downloads method returned %d", status)
+	}
+	if status := do(http.MethodGet, "/api/unknown"); status != http.StatusNotFound {
+		t.Fatalf("unknown route returned %d", status)
+	}
+}
+
+func TestRequirePQDebug(t *testing.T) {
+	t.Setenv("GODEBUG", "tlsauth=pq,tlskex=pq")
+	if err := requirePQDebug(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GODEBUG", "tlsauth=pq")
+	if err := requirePQDebug(); err == nil {
+		t.Fatal("missing tlskex=pq was accepted")
+	}
+	t.Setenv("GODEBUG", "")
+	if err := requirePQDebug(); err == nil {
+		t.Fatal("empty GODEBUG was accepted")
+	}
+}
+
+func TestServerListenIPPolicy(t *testing.T) {
+	for _, allowed := range []string{"127.0.0.1", "::1", "100.64.0.1", "100.127.255.254"} {
+		if !validServerListenIP(net.ParseIP(allowed)) {
+			t.Fatalf("server listen IP %s was rejected", allowed)
+		}
+	}
+	for _, rejected := range []string{"192.168.1.1", "10.0.0.1", "8.8.8.8", "0.0.0.0", "100.128.0.1", "fe80::1"} {
+		if validServerListenIP(net.ParseIP(rejected)) {
+			t.Fatalf("server listen IP %s was accepted", rejected)
+		}
+	}
+}
+
 func TestListenerPolicies(t *testing.T) {
 	if _, err := listenLoopback("0.0.0.0:0"); err == nil {
 		t.Fatal("wildcard loopback listener was accepted")

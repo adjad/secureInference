@@ -54,7 +54,32 @@ const (
 	localTokenHeader   = "X-Local-Inference-Token"
 	maxHeaderBytes     = 64 << 10
 	requestBodyTimeout = 30 * time.Second
+	maxProxyRequests   = 16
 )
+
+// routedTransport sends model downloads through a transport without a
+// response-header deadline; the Python server only responds after the
+// download completes, which can legitimately take far longer than 30s.
+type routedTransport struct {
+	defaultTransport  http.RoundTripper
+	downloadTransport http.RoundTripper
+}
+
+func (t routedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.Path == "/api/admin/downloads" {
+		return t.downloadTransport.RoundTrip(request)
+	}
+	return t.defaultTransport.RoundTrip(request)
+}
+
+func withDownloadTransport(transport http.RoundTripper) http.RoundTripper {
+	if concrete, ok := transport.(*http.Transport); ok {
+		download := concrete.Clone()
+		download.ResponseHeaderTimeout = 0
+		return routedTransport{defaultTransport: transport, downloadTransport: download}
+	}
+	return transport
+}
 
 func newLocalToken() (string, error) {
 	value := make([]byte, 32)
@@ -76,7 +101,7 @@ func newProxyHandlerWithToken(target *url.URL, transport http.RoundTripper, toke
 			request.Out.URL.RawQuery = ""
 			request.Out.Header.Del(localTokenHeader)
 		},
-		Transport:     transport,
+		Transport:     withDownloadTransport(transport),
 		FlushInterval: -1,
 		ErrorLog:      log.New(io.Discard, "", 0),
 		ErrorHandler: func(writer http.ResponseWriter, _ *http.Request, _ error) {
@@ -88,6 +113,7 @@ func newProxyHandlerWithToken(target *url.URL, transport http.RoundTripper, toke
 			return nil
 		},
 	}
+	slots := make(chan struct{}, maxProxyRequests)
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if token != "" && subtle.ConstantTimeCompare([]byte(request.Header.Get(localTokenHeader)), []byte(token)) != 1 {
 			http.Error(writer, "local helper authentication failed", http.StatusForbidden)
@@ -108,13 +134,13 @@ func newProxyHandlerWithToken(target *url.URL, transport http.RoundTripper, toke
 			return
 		}
 		switch request.URL.Path {
-		case "/api/health", "/api/models":
+		case "/api/health", "/api/models", "/api/metrics":
 			if request.Method != http.MethodGet {
 				writer.Header().Set("Allow", http.MethodGet)
 				http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
-		case "/api/chat":
+		case "/api/chat", "/api/admin/downloads", "/api/admin/register":
 			if request.Method != http.MethodPost {
 				writer.Header().Set("Allow", http.MethodPost)
 				http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
@@ -122,6 +148,13 @@ func newProxyHandlerWithToken(target *url.URL, transport http.RoundTripper, toke
 			}
 		default:
 			http.NotFound(writer, request)
+			return
+		}
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			http.Error(writer, "too many proxy requests", http.StatusServiceUnavailable)
 			return
 		}
 		if request.ContentLength < -1 || request.ContentLength > maxBodyBytes {
@@ -161,6 +194,20 @@ func listenLoopback(address string) (net.Listener, error) {
 	return listener, nil
 }
 
+var tailscaleCGNAT *net.IPNet
+
+func init() {
+	var err error
+	_, tailscaleCGNAT, err = net.ParseCIDR("100.64.0.0/10")
+	if err != nil {
+		panic(err)
+	}
+}
+
+func validServerListenIP(ip net.IP) bool {
+	return ip != nil && (ip.IsLoopback() || tailscaleCGNAT.Contains(ip))
+}
+
 func listenServer(address string) (net.Listener, error) {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
@@ -168,8 +215,8 @@ func listenServer(address string) (net.Listener, error) {
 	}
 	ip := net.ParseIP(host)
 	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() ||
-		(!ip.IsLoopback() && !ip.IsGlobalUnicast()) {
-		return nil, errors.New("PQC server requires a specific unicast IP address")
+		!validServerListenIP(ip) {
+		return nil, errors.New("PQC server requires a loopback or Tailscale CGNAT address")
 	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
@@ -181,6 +228,7 @@ func listenServer(address string) (net.Listener, error) {
 func upstreamTransport() *http.Transport {
 	return &http.Transport{
 		Proxy:                 nil,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 		ForceAttemptHTTP2:     false,
 		DisableCompression:    true,
 		ResponseHeaderTimeout: 30 * time.Second,
@@ -188,6 +236,7 @@ func upstreamTransport() *http.Transport {
 		ExpectContinueTimeout: time.Second,
 		MaxIdleConns:          8,
 		MaxIdleConnsPerHost:   2,
+		MaxConnsPerHost:       8,
 		IdleConnTimeout:       90 * time.Second,
 	}
 }

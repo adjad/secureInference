@@ -207,7 +207,9 @@ final class APIClient: NSObject, URLSessionTaskDelegate {
         }
         do {
             let body = try JSONSerialization.data(withJSONObject: payload)
-            let request = try makeRequest(path: "api/admin/downloads", method: "POST", body: body)
+            // The server only responds after the download completes, which can
+            // take up to the configured download deadline (default 3600s).
+            let request = try makeRequest(path: "api/admin/downloads", method: "POST", body: body, timeout: 86_400)
             let task = session.dataTask(with: request) { data, response, error in
                 let result = Self.decode(
                     DownloadedArtifact.self,
@@ -261,17 +263,16 @@ final class APIClient: NSObject, URLSessionTaskDelegate {
         return try makeRequest(path: "api/chat", method: "POST", body: body)
     }
 
-    private func makeRequest(path: String, method: String, body: Data? = nil) throws -> URLRequest {
+    private func makeRequest(path: String, method: String, body: Data? = nil, timeout: TimeInterval = 60) throws -> URLRequest {
         guard let url = URL(string: "\(baseURL.absoluteString)/\(path)") else {
             throw APIError.invalidResponse
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 60
+        request.timeoutInterval = timeout
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue(localToken, forHTTPHeaderField: "X-Local-Inference-Token")
-        request.setValue("no-referrer", forHTTPHeaderField: "Referer")
         if let body = body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
